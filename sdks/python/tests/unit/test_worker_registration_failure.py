@@ -1,11 +1,13 @@
 import asyncio
 import multiprocessing
+from collections.abc import AsyncGenerator
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
 import pytest
 
+from hatchet_sdk.exceptions import LifespanSetupError
 from hatchet_sdk.worker.action_listener_process import (
     WorkerActionListenerProcess,
     worker_action_listener_process,
@@ -182,6 +184,31 @@ def test_task_limit_shutdown_returns_from_start() -> None:
             worker.start()
         assert worker._aio_start_exception is None
         cast("MagicMock", worker._action_runner).exit_gracefully.assert_awaited_once()
+    finally:
+        _cleanup_worker(worker)
+
+
+def test_worker_start_raises_when_lifespan_setup_fails() -> None:
+    worker = _make_worker()
+    worker._action_registry = {"test-action": MagicMock()}
+    cast("MagicMock", worker._dispatcher_client).get_version = AsyncMock(
+        return_value="v99.0.0"
+    )
+    error = RuntimeError("database unreachable")
+
+    async def lifespan() -> AsyncGenerator[None, None]:
+        raise error
+        yield
+
+    worker._lifespan = lifespan
+    try:
+        with (
+            patch.object(worker, "_start_action_listener") as start_listener,
+            pytest.raises(LifespanSetupError) as caught,
+        ):
+            worker.start()
+        assert caught.value.__cause__ is error
+        start_listener.assert_not_called()
     finally:
         _cleanup_worker(worker)
 
